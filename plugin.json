@@ -1,0 +1,17 @@
+{
+  "name": "rust-optimization-anything",
+  "displayName": "Rust Optimization Anything (roa)",
+  "version": "0.1.0",
+  "description": "Cross-platform, zero-dependency Rust optimizer and Windows/Linux/macOS portability assistant with baseline/gate verification, snapshot rollback, TR/EN i18n, and MCP server.",
+  "author": {
+    "name": "Osman ARIK",
+    "url": "https://github.com/osman-ARIK"
+  },
+  "homepage": "https://github.com/osman-ARIK/rust-optimization-anything",
+  "repository": "https://github.com/osman-ARIK/rust-optimization-anything",
+  "suggestedPrompts": [
+    "Check my OS/linker setup with roa_doctor and scan this Rust project for portability blockers",
+    "Scan this Rust project with roa and prioritize the top hotspot files",
+    "Take a baseline snapshot, apply a safe Rust optimization or portability fix, and run roa_gate with auto_rollback"
+  ]
+}

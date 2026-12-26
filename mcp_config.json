@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "rust-optimization-anything": {
+      "command": "roa",
+      "args": ["mcp"]
+    }
+  }
+}

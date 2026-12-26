@@ -1,0 +1,26 @@
+[package]
+name = "rust-optimization-anything"
+version = "0.1.0"
+edition = "2021"
+authors = ["Osman ARIK"]
+description = "Cross-platform, zero-dependency CLI tool, MCP server, and AI plugin for safely optimizing and porting Rust codebases."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/osman-ARIK/rust-optimization-anything"
+
+[lib]
+name = "rust_optimization_anything"
+path = "src/lib.rs"
+
+[[bin]]
+name = "roa"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

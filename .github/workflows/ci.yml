@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run tests
+        run: cargo test
+      - name: Build release
+        run: cargo build --release
+      - name: Self-scan
+        shell: bash
+        run: |
+          if [ -f target/release/roa.exe ]; then
+            ./target/release/roa.exe scan .
+          else
+            ./target/release/roa scan .
+          fi

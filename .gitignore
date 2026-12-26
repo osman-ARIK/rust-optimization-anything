@@ -1,0 +1,5 @@
+/target
+.roa/
+*.pdb
+roa-rapor.md
+portability-report.md
