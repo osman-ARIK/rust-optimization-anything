@@ -1,4 +1,6 @@
-use rust_optimization_anything::baseline::{capture_baseline, init_project, run_gate};
+use rust_optimization_anything::baseline::{
+    capture_baseline, init_project, load_config, run_gate,
+};
 use rust_optimization_anything::i18n::Lang;
 use rust_optimization_anything::json::JsonValue;
 use rust_optimization_anything::mcp::run_stdio_server;
@@ -264,7 +266,7 @@ fn cmd_baseline(args: &[String], lang: Lang) -> Result<(), String> {
     let mut path = ".".to_string();
     let mut format = "text".to_string();
     let mut bench_cmd: Option<String> = None;
-    let mut runs: usize = 5;
+    let mut runs: Option<usize> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -288,9 +290,13 @@ fn cmd_baseline(args: &[String], lang: Lang) -> Result<(), String> {
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "Missing value for --runs".to_string())?;
-                runs = raw
+                let parsed = raw
                     .parse::<usize>()
                     .map_err(|_| format!("Invalid integer for --runs: '{}'", raw))?;
+                if parsed == 0 {
+                    return Err("Invalid integer for --runs: '0' (expected >= 1)".to_string());
+                }
+                runs = Some(parsed);
             }
             flag if flag.starts_with('-') => {
                 return Err(format!("Unknown flag '{}' for `baseline`", flag));
@@ -302,7 +308,12 @@ fn cmd_baseline(args: &[String], lang: Lang) -> Result<(), String> {
         i += 1;
     }
 
-    let base = capture_baseline(Path::new(&path), bench_cmd.as_deref(), runs)?;
+    let project_path = Path::new(&path);
+    let cfg = load_config(project_path)?;
+    let effective_bench_cmd = bench_cmd.or(cfg.bench_cmd);
+    let effective_runs = runs.unwrap_or(cfg.bench_runs);
+
+    let base = capture_baseline(project_path, effective_bench_cmd.as_deref(), effective_runs)?;
     match format.as_str() {
         "json" => println!("{}", base.to_json().to_pretty_string()),
         "text" => print!("{}", base.format_human_lang(lang)),
@@ -314,9 +325,9 @@ fn cmd_baseline(args: &[String], lang: Lang) -> Result<(), String> {
 fn cmd_gate(args: &[String], lang: Lang) -> Result<(), String> {
     let mut path = ".".to_string();
     let mut format = "text".to_string();
-    let mut max_regression_pct = 5.0_f64;
-    let mut run_clippy = true;
-    let mut auto_rollback = false;
+    let mut max_regression_pct: Option<f64> = None;
+    let mut clippy_override: Option<bool> = None;
+    let mut auto_rollback_override: Option<bool> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -332,15 +343,25 @@ fn cmd_gate(args: &[String], lang: Lang) -> Result<(), String> {
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "Missing value for --max-regression-pct".to_string())?;
-                max_regression_pct = raw
+                let parsed = raw
                     .parse::<f64>()
                     .map_err(|_| format!("Invalid number for --max-regression-pct: '{}'", raw))?;
+                if !parsed.is_finite() || parsed < 0.0 {
+                    return Err(format!(
+                        "Invalid number for --max-regression-pct: '{}' (expected finite number >= 0)",
+                        raw
+                    ));
+                }
+                max_regression_pct = Some(parsed);
             }
             "--no-clippy" => {
-                run_clippy = false;
+                clippy_override = Some(false);
+            }
+            "--clippy" => {
+                clippy_override = Some(true);
             }
             "--auto-rollback" => {
-                auto_rollback = true;
+                auto_rollback_override = Some(true);
             }
             flag if flag.starts_with('-') => {
                 return Err(format!("Unknown flag '{}' for `gate`", flag));
@@ -352,7 +373,18 @@ fn cmd_gate(args: &[String], lang: Lang) -> Result<(), String> {
         i += 1;
     }
 
-    let report = run_gate(Path::new(&path), max_regression_pct, run_clippy, auto_rollback)?;
+    let project_path = Path::new(&path);
+    let cfg = load_config(project_path)?;
+    let effective_max_regression_pct = max_regression_pct.unwrap_or(cfg.max_regression_pct);
+    let effective_run_clippy = clippy_override.unwrap_or(cfg.run_clippy_on_gate);
+    let effective_auto_rollback = auto_rollback_override.unwrap_or(cfg.auto_rollback);
+
+    let report = run_gate(
+        project_path,
+        effective_max_regression_pct,
+        effective_run_clippy,
+        effective_auto_rollback,
+    )?;
     match format.as_str() {
         "json" => println!("{}", report.to_json().to_pretty_string()),
         "text" => print!("{}", report.format_human_lang(lang)),
