@@ -1,4 +1,4 @@
-use crate::baseline::{capture_baseline, run_gate};
+use crate::baseline::{capture_baseline, load_config, run_gate};
 use crate::json::JsonValue;
 use crate::portability::{portability_to_json, scan_portability};
 use crate::runner::run_doctor;
@@ -137,28 +137,57 @@ fn handle_tool_call(params: Option<&JsonValue>) -> Result<JsonValue, String> {
         }
         "roa_profile_suggest" => suggest_release_profile(project_dir)?,
         "roa_baseline" => {
-            let bench_cmd = args
-                .and_then(|a| a.get("bench_cmd"))
-                .and_then(|v| v.as_str());
-            let runs = args
-                .and_then(|a| a.get("runs"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(5) as usize;
+            let cfg = load_config(project_dir)?;
+            let bench_cmd = match args.and_then(|a| a.get("bench_cmd")) {
+                Some(JsonValue::Null) | None => cfg.bench_cmd.as_deref(),
+                Some(v) => v.as_str(),
+            };
+            let runs = match args.and_then(|a| a.get("runs")) {
+                Some(JsonValue::Null) | None => cfg.bench_runs,
+                Some(v) => match v.as_f64() {
+                    Some(n)
+                        if n.is_finite()
+                            && n >= 1.0
+                            && n.fract() == 0.0
+                            && n <= usize::MAX as f64 =>
+                    {
+                        n as usize
+                    }
+                    _ => {
+                        return Err(
+                            "Invalid value for 'runs' (expected integer >= 1)".to_string(),
+                        );
+                    }
+                },
+            };
             capture_baseline(project_dir, bench_cmd, runs)?.to_json()
         }
         "roa_gate" => {
-            let max_regression_pct = args
-                .and_then(|a| a.get("max_regression_pct"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(5.0);
-            let run_clippy = args
-                .and_then(|a| a.get("run_clippy"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            let auto_rollback = args
-                .and_then(|a| a.get("auto_rollback"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let cfg = load_config(project_dir)?;
+            let max_regression_pct = match args.and_then(|a| a.get("max_regression_pct")) {
+                Some(JsonValue::Null) | None => cfg.max_regression_pct,
+                Some(v) => match v.as_f64() {
+                    Some(n) if n.is_finite() && n >= 0.0 => n,
+                    _ => {
+                        return Err(
+                            "Invalid value for 'max_regression_pct' (expected finite number >= 0)"
+                                .to_string(),
+                        );
+                    }
+                },
+            };
+            let run_clippy = match args.and_then(|a| a.get("run_clippy")) {
+                Some(JsonValue::Null) | None => cfg.run_clippy_on_gate,
+                Some(v) => v.as_bool().ok_or_else(|| {
+                    "Invalid value for 'run_clippy' (expected boolean)".to_string()
+                })?,
+            };
+            let auto_rollback = match args.and_then(|a| a.get("auto_rollback")) {
+                Some(JsonValue::Null) | None => cfg.auto_rollback,
+                Some(v) => v.as_bool().ok_or_else(|| {
+                    "Invalid value for 'auto_rollback' (expected boolean)".to_string()
+                })?,
+            };
             run_gate(project_dir, max_regression_pct, run_clippy, auto_rollback)?.to_json()
         }
         "roa_snapshot" => {

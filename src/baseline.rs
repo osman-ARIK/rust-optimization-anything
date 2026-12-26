@@ -360,17 +360,150 @@ pub fn config_path(project_dir: &Path) -> PathBuf {
     project_dir.join(ROA_DIR).join(CONFIG_FILE)
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoaConfig {
+    pub max_regression_pct: f64,
+    pub bench_runs: usize,
+    pub run_clippy_on_gate: bool,
+    pub bench_cmd: Option<String>,
+    pub auto_rollback: bool,
+}
+
+impl Default for RoaConfig {
+    fn default() -> Self {
+        Self {
+            max_regression_pct: 5.0,
+            bench_runs: 5,
+            run_clippy_on_gate: true,
+            bench_cmd: None,
+            auto_rollback: false,
+        }
+    }
+}
+
+impl RoaConfig {
+    pub fn to_json(&self) -> JsonValue {
+        let mut fields = vec![
+            ("max_regression_pct", JsonValue::Number(self.max_regression_pct)),
+            ("bench_runs", JsonValue::Number(self.bench_runs as f64)),
+            ("run_clippy_on_gate", JsonValue::Bool(self.run_clippy_on_gate)),
+        ];
+        if let Some(ref cmd) = self.bench_cmd {
+            fields.push(("bench_cmd", JsonValue::String(cmd.clone())));
+        }
+        if self.auto_rollback {
+            fields.push(("auto_rollback", JsonValue::Bool(true)));
+        }
+        JsonValue::obj(fields)
+    }
+
+    pub fn from_json(val: &JsonValue) -> Result<Self, String> {
+        if val.as_object().is_none() {
+            return Err("expected a JSON object".to_string());
+        }
+
+        let mut cfg = Self::default();
+
+        if let Some(v) = val.get("max_regression_pct") {
+            if !matches!(v, JsonValue::Null) {
+                match v.as_f64() {
+                    Some(n) if n.is_finite() && n >= 0.0 => cfg.max_regression_pct = n,
+                    _ => {
+                        return Err(
+                            "invalid 'max_regression_pct': expected a finite number >= 0"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some(v) = val.get("bench_runs") {
+            if !matches!(v, JsonValue::Null) {
+                match v.as_f64() {
+                    Some(n)
+                        if n.is_finite()
+                            && n >= 1.0
+                            && n.fract() == 0.0
+                            && n <= usize::MAX as f64 =>
+                    {
+                        cfg.bench_runs = n as usize;
+                    }
+                    _ => {
+                        return Err(
+                            "invalid 'bench_runs': expected an integer >= 1".to_string(),
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some(v) = val.get("run_clippy_on_gate") {
+            if !matches!(v, JsonValue::Null) {
+                match v.as_bool() {
+                    Some(b) => cfg.run_clippy_on_gate = b,
+                    None => {
+                        return Err(
+                            "invalid 'run_clippy_on_gate': expected a boolean".to_string(),
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some(v) = val.get("bench_cmd") {
+            match v {
+                JsonValue::Null => cfg.bench_cmd = None,
+                JsonValue::String(s) => {
+                    cfg.bench_cmd = if s.trim().is_empty() {
+                        None
+                    } else {
+                        Some(s.clone())
+                    };
+                }
+                _ => {
+                    return Err(
+                        "invalid 'bench_cmd': expected a string or null".to_string(),
+                    );
+                }
+            }
+        }
+
+        if let Some(v) = val.get("auto_rollback") {
+            if !matches!(v, JsonValue::Null) {
+                match v.as_bool() {
+                    Some(b) => cfg.auto_rollback = b,
+                    None => {
+                        return Err("invalid 'auto_rollback': expected a boolean".to_string());
+                    }
+                }
+            }
+        }
+
+        Ok(cfg)
+    }
+}
+
+pub fn load_config(project_dir: &Path) -> Result<RoaConfig, String> {
+    let path = config_path(project_dir);
+    if !path.exists() {
+        return Ok(RoaConfig::default());
+    }
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read config {}: {}", path.display(), e))?;
+    let json = JsonValue::parse(&content)
+        .map_err(|e| format!("Invalid JSON in config {}: {}", path.display(), e))?;
+    RoaConfig::from_json(&json)
+        .map_err(|e| format!("Invalid config {}: {}", path.display(), e))
+}
+
 pub fn init_project(project_dir: &Path) -> Result<PathBuf, String> {
     let dir = project_dir.join(ROA_DIR);
     fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create {}: {}", dir.display(), e))?;
     let cfg = config_path(project_dir);
     if !cfg.exists() {
-        let default_cfg = JsonValue::obj(vec![
-            ("max_regression_pct", JsonValue::Number(5.0)),
-            ("bench_runs", JsonValue::Number(5.0)),
-            ("run_clippy_on_gate", JsonValue::Bool(true)),
-        ]);
+        let default_cfg = RoaConfig::default().to_json();
         fs::write(&cfg, default_cfg.to_pretty_string())
             .map_err(|e| format!("Failed to write {}: {}", cfg.display(), e))?;
     }
@@ -564,4 +697,141 @@ fn current_unix_timestamp() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "roa_cfg_test_{}_{}_{}",
+                name,
+                std::process::id(),
+                id
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create test dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn load_config_returns_defaults_when_missing() {
+        let dir = TestDir::new("missing");
+        let cfg = load_config(dir.path()).expect("default config");
+        assert_eq!(cfg, RoaConfig::default());
+    }
+
+    #[test]
+    fn init_project_and_load_config_round_trip() {
+        let dir = TestDir::new("roundtrip");
+        let path = init_project(dir.path()).expect("init config");
+        assert!(path.exists());
+
+        let raw = fs::read_to_string(&path).expect("read config");
+        let parsed = JsonValue::parse(&raw).expect("valid json");
+        let keys: Vec<&str> = parsed
+            .as_object()
+            .expect("json object")
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["max_regression_pct", "bench_runs", "run_clippy_on_gate"]
+        );
+
+        let cfg = load_config(dir.path()).expect("load config");
+        assert_eq!(cfg, RoaConfig::default());
+    }
+
+    #[test]
+    fn load_config_merges_partial_overrides_with_defaults() {
+        let dir = TestDir::new("partial");
+        let roa_dir = dir.path().join(ROA_DIR);
+        fs::create_dir_all(&roa_dir).unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r#"{"max_regression_pct": 12.5, "bench_cmd": "echo ok"}"#,
+        )
+        .unwrap();
+
+        let cfg = load_config(dir.path()).expect("load partial config");
+        assert_eq!(cfg.max_regression_pct, 12.5);
+        assert_eq!(cfg.bench_runs, 5);
+        assert!(cfg.run_clippy_on_gate);
+        assert_eq!(cfg.bench_cmd.as_deref(), Some("echo ok"));
+        assert!(!cfg.auto_rollback);
+
+        let serialized = cfg.to_json();
+        assert_eq!(RoaConfig::from_json(&serialized).expect("reparse"), cfg);
+    }
+
+    #[test]
+    fn load_config_treats_blank_bench_cmd_and_null_as_none() {
+        let dir = TestDir::new("blank");
+        let roa_dir = dir.path().join(ROA_DIR);
+        fs::create_dir_all(&roa_dir).unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r#"{"bench_cmd": "   ", "bench_runs": null, "auto_rollback": true}"#,
+        )
+        .unwrap();
+
+        let cfg = load_config(dir.path()).expect("load config");
+        assert_eq!(cfg.bench_cmd, None);
+        assert_eq!(cfg.bench_runs, 5);
+        assert!(cfg.auto_rollback);
+    }
+
+    #[test]
+    fn load_config_rejects_invalid_json_and_field_values() {
+        let dir = TestDir::new("invalid");
+        let roa_dir = dir.path().join(ROA_DIR);
+        fs::create_dir_all(&roa_dir).unwrap();
+        let cfg_file = config_path(dir.path());
+
+        let cases = [
+            ("{not json", "Invalid JSON"),
+            ("[]", "expected a JSON object"),
+            (r#"{"bench_runs": 0}"#, "bench_runs"),
+            (r#"{"bench_runs": 2.5}"#, "bench_runs"),
+            (r#"{"bench_runs": "5"}"#, "bench_runs"),
+            (r#"{"max_regression_pct": -1.0}"#, "max_regression_pct"),
+            (r#"{"max_regression_pct": "5"}"#, "max_regression_pct"),
+            (r#"{"run_clippy_on_gate": "yes"}"#, "run_clippy_on_gate"),
+            (r#"{"bench_cmd": 123}"#, "bench_cmd"),
+            (r#"{"auto_rollback": 1}"#, "auto_rollback"),
+        ];
+
+        for (payload, expected) in cases {
+            fs::write(&cfg_file, payload).unwrap();
+            let err = load_config(dir.path()).expect_err(&format!("expected error for {}", payload));
+            assert!(
+                err.contains(expected),
+                "payload {} produced error {:?}, expected substring {:?}",
+                payload,
+                err,
+                expected
+            );
+        }
+    }
 }

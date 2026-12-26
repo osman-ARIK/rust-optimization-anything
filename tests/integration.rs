@@ -1,4 +1,4 @@
-use rust_optimization_anything::baseline::{capture_baseline, run_gate};
+use rust_optimization_anything::baseline::{capture_baseline, load_config, run_gate, RoaConfig};
 use rust_optimization_anything::json::JsonValue;
 use rust_optimization_anything::mcp::handle_message;
 use rust_optimization_anything::portability::scan_portability;
@@ -426,4 +426,201 @@ fn main() {}
     assert!(md.contains("# rust-optimization-anything"));
     assert!(md.contains("## Top Hotspot Files"));
     assert!(md.contains("LOCK-001"));
+}
+
+#[test]
+fn config_json_drives_cli_and_mcp_defaults_with_flag_overrides() {
+    let dir = TempDir::new("config_e2e");
+    let src_dir = dir.path().join("src");
+    fs::create_dir_all(&src_dir).unwrap();
+
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        r#"[package]
+name = "cfgdemo"
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        src_dir.join("main.rs"),
+        r#"fn main() {
+    assert_eq!(1 + 1, 2);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ok() {
+        assert_eq!(2 + 2, 4);
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    let roa_bin = env!("CARGO_BIN_EXE_roa");
+
+    // 1. `roa init` creates default config readable by `load_config`
+    let init_out = std::process::Command::new(roa_bin)
+        .args(["init", dir.path().to_str().unwrap()])
+        .output()
+        .expect("run roa init");
+    assert!(
+        init_out.status.success(),
+        "roa init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    assert_eq!(load_config(dir.path()).expect("default cfg"), RoaConfig::default());
+
+    // 2. Customize .roa/config.json
+    fs::write(
+        dir.path().join(".roa").join("config.json"),
+        r#"{
+  "max_regression_pct": 12.5,
+  "bench_runs": 2,
+  "run_clippy_on_gate": false,
+  "bench_cmd": "echo ok"
+}"#,
+    )
+    .unwrap();
+    let cfg = load_config(dir.path()).expect("custom cfg");
+    assert_eq!(cfg.max_regression_pct, 12.5);
+    assert_eq!(cfg.bench_runs, 2);
+    assert!(!cfg.run_clippy_on_gate);
+    assert_eq!(cfg.bench_cmd.as_deref(), Some("echo ok"));
+
+    // 3. MCP roa_baseline and roa_gate pick up config defaults when args omitted
+    let escaped_path = dir.path().to_string_lossy().replace('\\', "\\\\");
+    let mcp_base_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"roa_baseline","arguments":{{"path":"{}"}}}}}}"#,
+        escaped_path
+    );
+    let mcp_base_resp = handle_message(&mcp_base_req).expect("roa_baseline reply");
+    let mcp_base_json = JsonValue::parse(&mcp_base_resp).expect("valid mcp json");
+    let mcp_base_text = mcp_base_json
+        .get("result")
+        .and_then(|r| r.get("content"))
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .and_then(|item| item.get("text"))
+        .and_then(|t| t.as_str())
+        .expect("baseline text");
+    let mcp_base_payload = JsonValue::parse(mcp_base_text).expect("valid baseline payload");
+    assert_eq!(
+        mcp_base_payload.get("bench_cmd").and_then(|v| v.as_str()),
+        Some("echo ok")
+    );
+    assert_eq!(
+        mcp_base_payload
+            .get("bench_stats")
+            .and_then(|s| s.get("runs"))
+            .and_then(|v| v.as_u64()),
+        Some(2)
+    );
+
+    let mcp_gate_req = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"roa_gate","arguments":{{"path":"{}"}}}}}}"#,
+        escaped_path
+    );
+    let mcp_gate_resp = handle_message(&mcp_gate_req).expect("roa_gate reply");
+    let mcp_gate_json = JsonValue::parse(&mcp_gate_resp).expect("valid mcp gate json");
+    let mcp_gate_text = mcp_gate_json
+        .get("result")
+        .and_then(|r| r.get("content"))
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .and_then(|item| item.get("text"))
+        .and_then(|t| t.as_str())
+        .expect("gate text");
+    let mcp_gate_payload = JsonValue::parse(mcp_gate_text).expect("valid gate payload");
+    assert_eq!(
+        mcp_gate_payload.get("passed").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert!(
+        matches!(mcp_gate_payload.get("clippy_passed"), Some(JsonValue::Null)),
+        "expected clippy skipped via config, got {:?}",
+        mcp_gate_payload.get("clippy_passed")
+    );
+
+    // 4. CLI baseline uses config bench_cmd and respects --runs override even before positional path
+    let cli_base = std::process::Command::new(roa_bin)
+        .args([
+            "baseline",
+            "--format",
+            "json",
+            "--runs",
+            "3",
+            dir.path().to_str().unwrap(),
+        ])
+        .output()
+        .expect("run roa baseline");
+    assert!(
+        cli_base.status.success(),
+        "roa baseline failed: {}",
+        String::from_utf8_lossy(&cli_base.stderr)
+    );
+    let cli_base_json =
+        JsonValue::parse(&String::from_utf8_lossy(&cli_base.stdout)).expect("valid cli base json");
+    assert_eq!(
+        cli_base_json.get("bench_cmd").and_then(|v| v.as_str()),
+        Some("echo ok")
+    );
+    assert_eq!(
+        cli_base_json
+            .get("bench_stats")
+            .and_then(|s| s.get("runs"))
+            .and_then(|v| v.as_u64()),
+        Some(3)
+    );
+
+    // 5. CLI gate uses run_clippy_on_gate=false from config
+    let cli_gate = std::process::Command::new(roa_bin)
+        .args(["gate", "--format", "json", dir.path().to_str().unwrap()])
+        .output()
+        .expect("run roa gate");
+    assert!(
+        cli_gate.status.success(),
+        "roa gate failed: {}",
+        String::from_utf8_lossy(&cli_gate.stderr)
+    );
+    let cli_gate_json =
+        JsonValue::parse(&String::from_utf8_lossy(&cli_gate.stdout)).expect("valid cli gate json");
+    assert_eq!(
+        cli_gate_json.get("passed").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert!(matches!(
+        cli_gate_json.get("clippy_passed"),
+        Some(JsonValue::Null)
+    ));
+
+    // 6. Invalid config fails cleanly in both MCP and CLI
+    fs::write(dir.path().join(".roa").join("config.json"), "{broken json").unwrap();
+    let bad_mcp_resp = handle_message(&mcp_gate_req).expect("bad mcp reply");
+    let bad_mcp_json = JsonValue::parse(&bad_mcp_resp).expect("valid bad mcp json");
+    assert_eq!(
+        bad_mcp_json
+            .get("result")
+            .and_then(|r| r.get("isError"))
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+
+    let bad_cli = std::process::Command::new(roa_bin)
+        .args(["gate", dir.path().to_str().unwrap()])
+        .output()
+        .expect("run bad roa gate");
+    assert!(!bad_cli.status.success());
+    assert!(String::from_utf8_lossy(&bad_cli.stderr).contains("Invalid JSON in config"));
 }
