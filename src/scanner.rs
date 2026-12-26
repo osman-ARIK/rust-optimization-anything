@@ -655,14 +655,14 @@ fn scan_rust_source(rel: &str, content: &str, findings: &mut Vec<Finding>) {
     let mut has_buf_io = false;
     let mut file_io_lines: Vec<(usize, String)> = Vec::new();
     let mut alloc_new_in_loop: Option<(usize, String, usize)> = None;
-    let mut in_block_comment = false;
+    let mut block_comment_depth: usize = 0;
     let mut in_cfg_test = false;
     let mut cfg_test_depth: Option<usize> = None;
 
     for (idx, raw_line) in content.lines().enumerate() {
         let line_no = idx + 1;
         let trimmed = raw_line.trim();
-        let code = sanitize_code_line(raw_line, &mut in_block_comment);
+        let code = sanitize_rust_line(raw_line, &mut block_comment_depth, true);
         let code_trimmed = code.trim();
 
         // Skip #[cfg(test)] mod tests { ... } blocks to avoid noisy test findings
@@ -967,17 +967,27 @@ fn is_loop_header(code_trimmed: &str) -> bool {
     false
 }
 
-/// Strips line comments, block comments, and string literal contents so
-/// pattern matching only inspects actual Rust code tokens.
-fn sanitize_code_line(line: &str, in_block_comment: &mut bool) -> String {
+/// Strips line comments (`//`), block comments (`/* ... */`, including nested),
+/// and optionally string/char literal contents from a single line of Rust source.
+pub(crate) fn sanitize_rust_line(
+    line: &str,
+    block_comment_depth: &mut usize,
+    strip_strings: bool,
+) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
 
     while i < bytes.len() {
-        if *in_block_comment {
-            if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
-                *in_block_comment = false;
+        if *block_comment_depth > 0 {
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                *block_comment_depth += 1;
+                i += 2;
+            } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                *block_comment_depth -= 1;
+                if *block_comment_depth == 0 {
+                    out.push(' ');
+                }
                 i += 2;
             } else {
                 i += 1;
@@ -989,13 +999,16 @@ fn sanitize_code_line(line: &str, in_block_comment: &mut bool) -> String {
             break;
         }
         if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            *in_block_comment = true;
+            *block_comment_depth += 1;
             i += 2;
             continue;
         }
 
-        // Skip raw string literals r#"..."# or r"..."
-        if bytes[i] == b'r' && i + 1 < bytes.len() && (bytes[i + 1] == b'"' || bytes[i + 1] == b'#') {
+        // Raw string literals r#"..."# or r"..."
+        if bytes[i] == b'r'
+            && i + 1 < bytes.len()
+            && (bytes[i + 1] == b'"' || bytes[i + 1] == b'#')
+        {
             let mut j = i + 1;
             let mut hashes = 0usize;
             while j < bytes.len() && bytes[j] == b'#' {
@@ -1023,20 +1036,24 @@ fn sanitize_code_line(line: &str, in_block_comment: &mut bool) -> String {
                     j += 1;
                 }
                 if closed {
-                    out.push_str("\"\"");
+                    if strip_strings {
+                        out.push_str("\"\"");
+                    } else {
+                        out.push_str(&line[i..j]);
+                    }
                     i = j;
                     continue;
                 }
             }
         }
 
-        // Skip normal string literal "..."
+        // Normal string literal "..."
         if bytes[i] == b'"' {
-            out.push_str("\"\"");
+            let start = i;
             i += 1;
             while i < bytes.len() {
                 if bytes[i] == b'\\' {
-                    i += 2;
+                    i = (i + 2).min(bytes.len());
                     continue;
                 }
                 if bytes[i] == b'"' {
@@ -1045,25 +1062,39 @@ fn sanitize_code_line(line: &str, in_block_comment: &mut bool) -> String {
                 }
                 i += 1;
             }
+            if strip_strings {
+                out.push_str("\"\"");
+            } else {
+                out.push_str(&line[start..i]);
+            }
             continue;
         }
 
-        // Skip char literal like '{' or '}'
+        // Char literal like '{', '}', '"', or '\''
         if bytes[i] == b'\'' {
-            if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
-                out.push(' ');
+            if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
+                if strip_strings {
+                    out.push(' ');
+                } else {
+                    out.push_str(&line[i..i + 3]);
+                }
                 i += 3;
                 continue;
             }
             if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
-                out.push(' ');
+                if strip_strings {
+                    out.push(' ');
+                } else {
+                    out.push_str(&line[i..i + 4]);
+                }
                 i += 4;
                 continue;
             }
         }
 
-        out.push(bytes[i] as char);
-        i += 1;
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
 
     out
@@ -1093,5 +1124,54 @@ fn display_path(path: &Path) -> String {
         stripped.to_string()
     } else {
         s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_rust_line_handles_block_comments_and_strings() {
+        let mut depth = 0;
+        assert_eq!(
+            sanitize_rust_line("let x = /* std::os::unix */ 1;", &mut depth, false),
+            "let x =   1;"
+        );
+        assert_eq!(depth, 0);
+
+        // Nested and multi-line block comments
+        assert_eq!(
+            sanitize_rust_line("let a = 1; /* outer /* inner */", &mut depth, false),
+            "let a = 1; "
+        );
+        assert_eq!(depth, 1);
+        assert_eq!(
+            sanitize_rust_line("std::os::unix::fs::PermissionsExt", &mut depth, false),
+            ""
+        );
+        assert_eq!(depth, 1);
+        assert_eq!(
+            sanitize_rust_line("still comment */ let b = \"/tmp/çğş\";", &mut depth, false),
+            "  let b = \"/tmp/çğş\";"
+        );
+        assert_eq!(depth, 0);
+
+        // Comment tokens inside strings are preserved when strip_strings=false
+        assert_eq!(
+            sanitize_rust_line(
+                "let p = \"/tmp/*keep*/\"; // trailing",
+                &mut depth,
+                false
+            ),
+            "let p = \"/tmp/*keep*/\"; "
+        );
+        assert_eq!(depth, 0);
+
+        // String contents are stripped when strip_strings=true
+        assert_eq!(
+            sanitize_rust_line("let p = \"foo.clone()\";", &mut depth, true),
+            "let p = \"\";"
+        );
     }
 }
