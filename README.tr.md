@@ -2,6 +2,16 @@
 
 [English](./README.md) | **Türkçe**
 
+### Yapay zekana yapıştırıp otomatik kurdurmak için kopyala
+
+```text
+https://github.com/osman-ARIK/rust-optimization-anything reposundaki rust-optimization-anything eklentisini kendine kur:
+1. Windows'ta install.ps1, Linux/macOS'ta install.sh çalıştırarak hazır `roa` binary'sini kur.
+2. mcp_config.json / .mcp.json dosyasındaki MCP sunucusunu ekle (`command: "roa"`, `args: ["mcp"]`).
+3. skills/rust-optimization-anything/SKILL.md dosyasını (veya plugin.json eklentisini) yükle.
+4. `roa --lang tr doctor` (veya `roa_doctor` MCP aracı) ile kurulumu doğrula.
+```
+
 Mevcut Rust projelerini güvenli şekilde optimize etmek ve Windows / Linux / macOS arasında çalıştırılabilir hale getirmek için **%100 saf Rust, sıfır harici bağımlılıklı, çoklu platform** CLI aracı, MCP sunucusu ve AI kodlama eklentisi.
 
 WSL, `fork()` veya POSIX kabuk varsayımı yoktur. Dahili **Türkçe ve İngilizce (`--lang tr|en`)** dil desteği içerir.
@@ -10,18 +20,6 @@ WSL, `fork()` veya POSIX kabuk varsayımı yoktur. Dahili **Türkçe ve İngiliz
 
 1. **Rust geliştiricileri ve yapay zeka ile kod yazdıranlar:** `baseline → optimize → gate/rollback` güvenlik ağı ile daha hızlı ve küçük Rust uygulamaları üretmek isteyenler.
 2. **Başka bir işletim sisteminde yazılmış Rust projesini kendi makinesinde çalıştırmak isteyenler:** `roa doctor` eksik linker/derleyici sorunlarını gösterir, `roa portability` Windows/Linux/macOS uyumluluk engellerini bulur.
-
-## AI Agent ile Tek Seferde Kurulum
-
-Bu repo bağlantısını **Antigravity, Claude Code, Cursor veya Codex** içine yapıştırıp şunu söylemen yeterli:
-
-> *"https://github.com/osman-ARIK/rust-optimization-anything bağlantısındaki eklentiyi kendine kur."*
-
-Agent kurulum adımları:
-1. Windows'ta `./install.ps1`, Linux/macOS'ta `sh ./install.sh` çalıştır (derleyici olmadan doğrudan GitHub Releases'ten hazır binary'yi indirir).
-2. [`mcp_config.json`](./mcp_config.json) / [`.mcp.json`](./.mcp.json) dosyasındaki MCP sunucusunu ekle (`command: "roa"`, `args: ["mcp"]`).
-3. [`skills/rust-optimization-anything/SKILL.md`](./skills/rust-optimization-anything/SKILL.md) dosyasını yükle (Antigravity'de doğrudan [`plugin.json`](./plugin.json) eklentisi olarak kullanılabilir).
-4. `roa --lang tr doctor` (veya MCP `roa_doctor`) ile doğrula.
 
 ## Hızlı Başlangıç (Derleyici Gerekmez)
 

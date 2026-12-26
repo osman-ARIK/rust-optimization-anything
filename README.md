@@ -2,6 +2,16 @@
 
 **English** | [Türkçe](./README.tr.md)
 
+### Copy & paste this into your AI agent to install automatically
+
+```text
+Install rust-optimization-anything from https://github.com/osman-ARIK/rust-optimization-anything on yourself:
+1. Run install.ps1 (Windows) or install.sh (Linux/macOS) to install the pre-built `roa` binary.
+2. Register the MCP server from mcp_config.json / .mcp.json (`command: "roa"`, `args: ["mcp"]`).
+3. Load skills/rust-optimization-anything/SKILL.md (or plugin.json).
+4. Verify the setup by running `roa doctor` (or the `roa_doctor` MCP tool).
+```
+
 A **100% pure-Rust, zero-external-dependency, cross-platform** CLI tool, MCP stdio server, and AI coding agent plugin for safely optimizing and porting Rust codebases.
 
 Works natively on **Windows, Linux, and macOS** — no WSL, no `fork()`, and no POSIX shell assumptions. Built-in **English & Turkish (`--lang en|tr`)** output.
@@ -10,18 +20,6 @@ Works natively on **Windows, Linux, and macOS** — no WSL, no `fork()`, and no 
 
 1. **Rust developers & AI-assisted builders** who want faster, leaner Rust code with automated `baseline → optimize → gate/rollback` safety nets.
 2. **Anyone getting an existing Rust project to run on Windows, Linux, or macOS** — `roa doctor` diagnoses missing linkers/toolchains and `roa portability` catches OS-specific blockers before you spend hours debugging builds.
-
-## Install with Your AI Agent
-
-Paste this repository link into **Antigravity, Claude Code, Cursor, or Codex** and say:
-
-> *"Install `rust-optimization-anything` on yourself from https://github.com/osman-ARIK/rust-optimization-anything"*
-
-Agent installation steps:
-1. Run `./install.ps1` (Windows) or `sh ./install.sh` (Linux/macOS) — downloads the pre-built release binary from GitHub Releases with zero compiler needed (or builds locally if run inside a clone).
-2. Register the MCP server from [`mcp_config.json`](./mcp_config.json) / [`.mcp.json`](./.mcp.json) (`command: "roa"`, `args: ["mcp"]`).
-3. Load [`skills/rust-optimization-anything/SKILL.md`](./skills/rust-optimization-anything/SKILL.md) (or install this folder as an Antigravity plugin via [`plugin.json`](./plugin.json)).
-4. Verify with `roa doctor` (or MCP tool `roa_doctor`).
 
 ## Quick Start (No Compiler Required)
 
