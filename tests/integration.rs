@@ -339,6 +339,127 @@ fn main() {}
 }
 
 #[test]
+fn portability_ignores_block_comments_and_scans_toml_subtables_and_workspace_deps() {
+    let dir = TempDir::new("port_comments_toml");
+    let src_dir = dir.path().join("src");
+    fs::create_dir_all(&src_dir).unwrap();
+
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        r#"[workspace]
+members = []
+
+[workspace.dependencies]
+nix = "0.29"
+openssl.version = "0.10"
+openssl.features = ["vendored"]
+
+[dependencies.openssl-sys]
+version = "0.9"
+
+[workspace.dependencies.winapi]
+version = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+termios = "0.3"
+
+[target.'cfg(unix)'.dependencies.jemallocator]
+version = "0.5"
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        src_dir.join("main.rs"),
+        r#"fn commented_out() {
+    /* std::os::unix::fs::PermissionsExt */
+    /*
+       std::os::windows::fs::MetadataExt
+       Command::new("sh")
+       /* nested block comment: "/tmp/ignored" */
+       std::os::unix::process::CommandExt
+    */
+    let _quote = '"';
+    let _glob = "/tmp/*not_a_comment*/file";
+}
+
+fn main() {}
+"#,
+    )
+    .unwrap();
+
+    let report = scan_portability(dir.path()).expect("portability scan");
+
+    // Block-commented OS APIs and shells must not be flagged
+    assert!(
+        !report.findings.iter().any(|f| f.id == "PORT-001"),
+        "block-commented Unix API should not trigger PORT-001: {:?}",
+        report.findings
+    );
+    assert!(
+        !report.findings.iter().any(|f| f.id == "PORT-002"),
+        "block-commented Windows API should not trigger PORT-002: {:?}",
+        report.findings
+    );
+    assert!(
+        !report.findings.iter().any(|f| f.id == "PORT-003"),
+        "block-commented shell should not trigger PORT-003: {:?}",
+        report.findings
+    );
+
+    // Real hardcoded path string containing /* ... */ must still be flagged
+    assert!(
+        report.findings.iter().any(|f| f.id == "PORT-004" && f.line == 10),
+        "expected PORT-004 on line 10 for /tmp/*not_a_comment*/file: {:?}",
+        report.findings
+    );
+
+    // Workspace and subtable unconditional dependencies must be flagged with accurate lines
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.id == "PORT-006" && f.message.contains("`nix`") && f.line == 5),
+        "expected PORT-006 for workspace.dependencies nix on line 5: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.id == "PORT-007" && f.message.contains("`openssl`") && f.line == 6),
+        "expected PORT-007 for dotted openssl on line 6: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.id == "PORT-007" && f.message.contains("`openssl-sys`") && f.line == 9),
+        "expected PORT-007 for [dependencies.openssl-sys] on line 9: {:?}",
+        report.findings
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.id == "PORT-006" && f.message.contains("`winapi`") && f.line == 12),
+        "expected PORT-006 for [workspace.dependencies.winapi] on line 12: {:?}",
+        report.findings
+    );
+
+    // Conditional target dependencies must NOT be flagged
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.message.contains("termios") || f.message.contains("jemallocator")),
+        "cfg-guarded target dependencies should not be flagged: {:?}",
+        report.findings
+    );
+}
+
+#[test]
 fn snapshot_and_rollback_restores_modified_files() {
     let dir = TempDir::new("rollback");
     let src_dir = dir.path().join("src");

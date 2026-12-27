@@ -1,7 +1,9 @@
 use crate::i18n::Lang;
 use crate::json::JsonValue;
-use crate::scanner::{Finding, FormatOptions, ScanReport, ScanSummary, Severity};
-use crate::toml_lite::TomlDoc;
+use crate::scanner::{
+    sanitize_rust_line, Finding, FormatOptions, ScanReport, ScanSummary, Severity,
+};
+use crate::toml_lite::{strip_comment as strip_toml_comment, DependencyEntry, TomlDoc};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -143,23 +145,20 @@ pub fn portability_to_json(report: &ScanReport) -> JsonValue {
 
 fn scan_cargo_portability(rel: &str, content: &str, findings: &mut Vec<Finding>) {
     let doc = TomlDoc::parse(content);
-    let Some(deps) = doc.sections.get("dependencies") else {
+    let deps = doc.unconditional_dependencies();
+    if deps.is_empty() {
         return;
-    };
+    }
 
-    for dep_name in deps.keys() {
-        let line = content
-            .lines()
-            .position(|l| {
-                let t = l.trim_start();
-                t.starts_with(dep_name)
-                    && (t[dep_name.len()..].starts_with(' ')
-                        || t[dep_name.len()..].starts_with('='))
-            })
-            .map(|i| i + 1)
-            .unwrap_or(1);
+    for dep in &deps {
+        let line = find_dependency_line(content, dep);
+        let snippet = if dep.is_subtable {
+            format!("[{}]", dep.section)
+        } else {
+            format!("{} = ...", dep.name)
+        };
 
-        if UNIX_ONLY_CRATES.contains(&dep_name.as_str()) {
+        if UNIX_ONLY_CRATES.contains(&dep.name.as_str()) {
             findings.push(Finding {
                 id: "PORT-006",
                 category: "cargo-deps",
@@ -167,13 +166,13 @@ fn scan_cargo_portability(rel: &str, content: &str, findings: &mut Vec<Finding>)
                 file: rel.to_string(),
                 line,
                 message: format!(
-                    "Unix-only crate `{}` under unconditional `[dependencies]`",
-                    dep_name
+                    "Unix-only crate `{}` under unconditional `[{}]`",
+                    dep.name, dep.section
                 ),
                 suggestion: "Move it under `[target.'cfg(unix)'.dependencies]` so Windows builds succeed".to_string(),
-                snippet: format!("{} = ...", dep_name),
+                snippet: snippet.clone(),
             });
-        } else if WINDOWS_ONLY_CRATES.contains(&dep_name.as_str()) {
+        } else if WINDOWS_ONLY_CRATES.contains(&dep.name.as_str()) {
             findings.push(Finding {
                 id: "PORT-006",
                 category: "cargo-deps",
@@ -181,15 +180,15 @@ fn scan_cargo_portability(rel: &str, content: &str, findings: &mut Vec<Finding>)
                 file: rel.to_string(),
                 line,
                 message: format!(
-                    "Windows-only crate `{}` under unconditional `[dependencies]`",
-                    dep_name
+                    "Windows-only crate `{}` under unconditional `[{}]`",
+                    dep.name, dep.section
                 ),
                 suggestion: "Move it under `[target.'cfg(windows)'.dependencies]` so Linux/macOS builds succeed".to_string(),
-                snippet: format!("{} = ...", dep_name),
+                snippet: snippet.clone(),
             });
         }
 
-        if NATIVE_LINKER_CRATES.contains(&dep_name.as_str()) {
+        if NATIVE_LINKER_CRATES.contains(&dep.name.as_str()) {
             findings.push(Finding {
                 id: "PORT-007",
                 category: "native-linker",
@@ -198,13 +197,47 @@ fn scan_cargo_portability(rel: &str, content: &str, findings: &mut Vec<Finding>)
                 line,
                 message: format!(
                     "Native OpenSSL dependency `{}` often breaks Windows/cross-platform builds",
-                    dep_name
+                    dep.name
                 ),
                 suggestion: "Prefer pure-Rust `rustls` or `native-tls` (or vendor OpenSSL only when required)".to_string(),
-                snippet: format!("{} = ...", dep_name),
+                snippet,
             });
         }
     }
+}
+
+fn find_dependency_line(content: &str, dep: &DependencyEntry) -> usize {
+    let mut current_section = String::new();
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let inner = line.trim_start_matches('[').trim_end_matches(']').trim();
+            current_section = inner.to_string();
+            if dep.is_subtable && current_section == dep.section {
+                return idx + 1;
+            }
+            continue;
+        }
+        if !dep.is_subtable && current_section == dep.section {
+            if let Some((raw_key, _)) = line.split_once('=') {
+                let key = raw_key
+                    .trim()
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                if key == dep.name {
+                    return idx + 1;
+                }
+            }
+        }
+    }
+    1
 }
 
 fn scan_rust_portability(rel: &str, content: &str, findings: &mut Vec<Finding>) {
@@ -212,6 +245,7 @@ fn scan_rust_portability(rel: &str, content: &str, findings: &mut Vec<Finding>) 
     let mut cfg_guard_depths: Vec<usize> = Vec::new();
     let mut pending_cfg_guard = false;
     let mut pending_cfg_item = false;
+    let mut block_comment_depth: usize = 0;
     let mut in_cfg_test = false;
     let mut cfg_test_depth: Option<usize> = None;
 
@@ -223,8 +257,8 @@ fn scan_rust_portability(rel: &str, content: &str, findings: &mut Vec<Finding>) 
         let line_no = idx + 1;
         let trimmed = raw_line.trim();
 
-        // Strip line comment for matching while preserving string literals (needed for paths/shells)
-        let code = strip_line_comment(raw_line);
+        // Strip line and block comments while preserving string literals (needed for paths/shells)
+        let code = sanitize_rust_line(raw_line, &mut block_comment_depth, false);
         let code_trimmed = code.trim();
 
         if code_trimmed.starts_with("#[cfg(test)]") {
@@ -405,35 +439,6 @@ fn is_os_cfg_inner_attr(line: &str) -> bool {
         || line.contains("windows")
         || line.contains("target_os")
         || line.contains("target_family")
-}
-
-fn strip_line_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-    let mut in_str = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        if in_str {
-            if bytes[i] == b'\\' {
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'"' {
-                in_str = false;
-            }
-            i += 1;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            in_str = true;
-            i += 1;
-            continue;
-        }
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
-            return &line[..i];
-        }
-        i += 1;
-    }
-    line
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
